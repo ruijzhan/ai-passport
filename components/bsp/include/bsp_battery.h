@@ -13,8 +13,15 @@ esp_err_t bsp_battery_init(void);
 // sleep 前的终端操作；芯片未初始化时视为无需处理并返回成功。
 esp_err_t bsp_battery_sleep(void);
 
-// 剩余电量百分比 0..100;读失败返回 -1。
+// 剩余电量百分比 0..100;读失败或 SOC>100(芯片未就绪)返回 -1。
+// 初始化等待已排除冷启动 0/0 与重算期 transient 0;软降级超时后运行期
+// 读数照常返回当前值并在电量计追上来后自愈,上层应在 -1 时保留缓存值。
 int bsp_battery_soc(void);
+
+// Deep sleep 前 bsp_battery_sleep() 已把最后一次有效 SOC 存入 RTC。
+// 返回缓存值 0..100，无缓存时返回 -1。UI 启动时用它做初始值，芯片
+// 就绪前保持显示缓存而不是 0% 或 "--"。
+int bsp_battery_cached_soc(void);
 
 // 电池电压 mV;读失败返回 -1。
 int bsp_battery_mv(void);
