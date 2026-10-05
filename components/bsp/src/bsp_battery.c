@@ -3,6 +3,7 @@
 #include "bsp_battery.h"
 #include "bsp_i2c.h"
 #include "bsp_pins.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -43,8 +44,20 @@ _Static_assert(sizeof(s_battery_profile) == CW_PROFILE_SIZE,
                "CW2017 battery profile must contain exactly 80 bytes");
 
 static i2c_master_dev_handle_t s_dev;
-// 就绪标志:就绪等待超时(软降级)后保持为假,重试 init 只重跑等待段。
+// 读数可用标志:等待成功或等待超时软降级(保留句柄)后为 true,此后
+// soc()/mv() 才放行;init 进行中(profile 重写/重启计算)保持为假,
+// 上层保留缓存值而不是显示 transient 0。
 static bool s_ready;
+// init 是否已完整成功(等待窗口内读到可信 SOC)。与 s_ready 区分:
+// 软降级超时时 s_ready=true(运行期读数继续可用)但 s_init_ok=false,
+// 重试 init 仍重跑等待段而不是直接返回成功。
+static bool s_init_ok;
+// Deep sleep 会 reboot，RAM 缓存丢失。入睡前把最后一次有效 SOC 存入
+// RTC slow memory，唤醒后 UI 可立即显示缓存值，而不是 0% 或 "--"。
+// RTC 在冷启动后内容未定义，用 magic + 范围双重校验；掉电后自然失效。
+#define BATT_RTC_MAGIC 0x42415454u  // "BATT"
+static RTC_DATA_ATTR uint32_t s_rtc_magic;
+static RTC_DATA_ATTR int s_rtc_soc;
 
 static esp_err_t cw_read(uint8_t reg, uint8_t *buf, size_t n) {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
@@ -117,48 +130,68 @@ static int cw_update_profile(void) {
     return cw_enter_active();
 }
 
-// 首次计算期间 SOC 可能暂时大于 100；冷启动（深睡唤醒/久置断电后）SOC 与电压
-// 可能同时读到 0——供电中的板上 0 mV 物理不可能，低于 2500 mV 也带不动 3.3V
-// 供电链路，一律视为尚未就绪，在等待窗口内继续轮询。
+// 首次计算期间 SOC 可能暂时大于 100、短暂为 0，或与电压同时读到 0——
+// 供电中的板上 0 mV 物理不可能，低于 2500 mV 也带不动 3.3V 供电链路，
+// 一律视为尚未就绪。1..100 且电压可信才立即放行；可信的 0 必须等满
+// 整个窗口(5 秒)才放行，避免唤醒后把 transient 0 当成有效值锁存，
+// 真正的 0% 电池持续返回 0 时窗口耗尽后仍可放行。
 #define CW_MV_MIN_PLAUSIBLE 2500
 
+// 原始电压读取(不查就绪标志)，供等待窗口使用:等待期间 s_ready 为假，
+// 若走 bsp_battery_mv() 的门控将永远等不到可信电压。
+static int cw_read_mv_raw(void) {
+    uint8_t b[2] = { 0 };
+    if (cw_read(CW_REG_VCELL_H, b, 2) != 0) return -1;
+    uint32_t raw = ((uint32_t)b[0] << 8 | b[1]) & 0x3FFF;   // 14bit
+    return (int)((raw * 3125) / 10000);                     // raw * 312.5uV → mV
+}
+
 static int cw_wait_soc_ready(void) {
+    bool saw_plausible_zero = false;
     for (int retry = 0; retry < 50; retry++) {
         uint8_t soc = 0;
         vTaskDelay(pdMS_TO_TICKS(100));
-        if (cw_read(CW_REG_SOC_H, &soc, 1) == 0 && soc <= 100 &&
-            bsp_battery_mv() >= CW_MV_MIN_PLAUSIBLE) return 0;
+        if (cw_read(CW_REG_SOC_H, &soc, 1) != 0) continue;
+        if (soc == 0) {
+            if (cw_read_mv_raw() >= CW_MV_MIN_PLAUSIBLE) saw_plausible_zero = true;
+            continue;
+        }
+        if (soc <= 100 && cw_read_mv_raw() >= CW_MV_MIN_PLAUSIBLE) return 0;
     }
-    return -1;
+    return saw_plausible_zero ? 0 : -1;
 }
 
 esp_err_t bsp_battery_init(void) {
-    if (s_ready) return ESP_OK;
+    // s_dev 与 s_ready 同时成立才代表已完整初始化:模拟冷启动的测试
+    // 会单独清 s_ready,此时不能靠残留的 s_init_ok 短路返回。
+    if (s_dev && s_ready && s_init_ok) return ESP_OK;
+    s_ready = false;
+    s_init_ok = false;
 
-    // 一次性探测(总线/句柄/VERSION/profile)只在无句柄时执行;软降级后的
-    // 重试直接进入 profile 校验与就绪等待。
+    // 一次性探测(总线/句柄/VERSION)只在无句柄时执行;软降级后的重试
+    // 直接进入 profile 校验与就绪等待。
     esp_err_t e = ESP_OK;
     if (!s_dev) {
-    e = bsp_i2c_init();
-    if (e != ESP_OK) return e;
+        e = bsp_i2c_init();
+        if (e != ESP_OK) return e;
 
-    i2c_device_config_t dc = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address  = BSP_I2C_CW2017_ADDR,
-        .scl_speed_hz    = 100000,
-    };
-    e = i2c_master_bus_add_device(bsp_i2c_bus(), &dc, &s_dev);
-    if (e != ESP_OK) { ESP_LOGE(TAG, "添加 I2C 设备失败: %s", esp_err_to_name(e)); return e; }
+        i2c_device_config_t dc = {
+            .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+            .device_address  = BSP_I2C_CW2017_ADDR,
+            .scl_speed_hz    = 100000,
+        };
+        e = i2c_master_bus_add_device(bsp_i2c_bus(), &dc, &s_dev);
+        if (e != ESP_OK) { ESP_LOGE(TAG, "添加 I2C 设备失败: %s", esp_err_to_name(e)); return e; }
 
-    uint8_t ver = 0;
-    if (cw_read(CW_REG_VERSION, &ver, 1) != 0) {
-        ESP_LOGW(TAG, "CW2017 未应答 —— 用 bsp_i2c_scan() 确认 0x%02X 是否在线;"
-                      "无电量计的板子可忽略本项", BSP_I2C_CW2017_ADDR);
-        i2c_master_bus_rm_device(s_dev);
-        s_dev = NULL;
-        return ESP_ERR_NOT_FOUND;
-    }
-    ESP_LOGI(TAG, "检测到 CW2017 VERSION=0x%02X", ver);
+        uint8_t ver = 0;
+        if (cw_read(CW_REG_VERSION, &ver, 1) != 0) {
+            ESP_LOGW(TAG, "CW2017 未应答 —— 用 bsp_i2c_scan() 确认 0x%02X 是否在线;"
+                          "无电量计的板子可忽略本项", BSP_I2C_CW2017_ADDR);
+            i2c_master_bus_rm_device(s_dev);
+            s_dev = NULL;
+            return ESP_ERR_NOT_FOUND;
+        }
+        ESP_LOGI(TAG, "检测到 CW2017 VERSION=0x%02X", ver);
     }  // !s_dev 探测段结束
 
     bool profile_matches = false;
@@ -189,14 +222,16 @@ esp_err_t bsp_battery_init(void) {
     }
 
     if (cw_wait_soc_ready() != 0) {
-        // 软降级:句柄保留、s_ready 仍为假。soc()/mv() 照常读芯片当前值
+        // 软降级:句柄保留。s_ready 置 true 放行 soc()/mv() 读芯片当前值
         // (插着 USB 唤醒时重算可能整段超时、读数被充电路径带偏是已知现象,
-        // 应用层的周期刷新会在电量计追上来后自愈);重试 init 只重跑等待。
+        // 应用层的周期刷新会在电量计追上来后自愈);s_init_ok 仍为假,重试
+        // init 会重跑等待段而不是直接返回成功。
+        s_ready = true;
         ESP_LOGE(TAG, "等待首次 SOC 计算超时(软降级,运行期读数继续可用)");
         return ESP_ERR_TIMEOUT;
     }
     s_ready = true;
-
+    s_init_ok = true;
     ESP_LOGI(TAG, "CW2017 ready: SOC=%d%%, voltage=%d mV",
              bsp_battery_soc(), bsp_battery_mv());
     return ESP_OK;
@@ -204,11 +239,31 @@ esp_err_t bsp_battery_init(void) {
 fail:
     i2c_master_bus_rm_device(s_dev);
     s_dev = NULL;
+    s_ready = false;
+    s_init_ok = false;
     return e;
+}
+
+int bsp_battery_cached_soc(void) {
+    if (s_rtc_magic == BATT_RTC_MAGIC && s_rtc_soc >= 0 && s_rtc_soc <= 100) {
+        return s_rtc_soc;
+    }
+    return -1;
 }
 
 esp_err_t bsp_battery_sleep(void) {
     if (!s_dev) return ESP_OK;
+
+    // Deep sleep 后 reboot，RAM 全丢。先把当前有效 SOC 存入 RTC，唤醒后
+    // UI 可立即显示缓存值。只存完整初始化成功(s_init_ok)后的读数,软降级
+    // 期间的偏置值不进 RTC。读失败不阻塞休眠：只是本次没有新缓存可用。
+    {
+        uint8_t b[2] = { 0 };
+        if (s_init_ok && cw_read(CW_REG_SOC_H, b, 2) == 0 && b[0] <= 100) {
+            s_rtc_soc = b[0];
+            s_rtc_magic = BATT_RTC_MAGIC;
+        }
+    }
 
     for (unsigned attempt = 1; attempt <= 2; attempt++) {
         uint8_t actual = 0;
@@ -218,6 +273,8 @@ esp_err_t bsp_battery_sleep(void) {
         if (write_error == ESP_OK && read_error == ESP_OK &&
             actual == CW_CONFIG_SLEEP) {
             ESP_LOGI(TAG, "CW2017 已进入休眠并通过寄存器校验");
+            s_ready = false;
+            s_init_ok = false;
             return ESP_OK;
         }
 
@@ -233,6 +290,7 @@ esp_err_t bsp_battery_sleep(void) {
 }
 
 int bsp_battery_soc(void) {
+    if (!s_ready) return -1;
     uint8_t b[2] = { 0 };
     if (cw_read(CW_REG_SOC_H, b, 2) != 0) return -1;
     int soc = b[0];                       // 高字节即整数百分比
@@ -241,8 +299,6 @@ int bsp_battery_soc(void) {
 }
 
 int bsp_battery_mv(void) {
-    uint8_t b[2] = { 0 };
-    if (cw_read(CW_REG_VCELL_H, b, 2) != 0) return -1;
-    uint32_t raw = ((uint32_t)b[0] << 8 | b[1]) & 0x3FFF;   // 14bit
-    return (int)((raw * 3125) / 10000);                     // raw * 312.5uV → mV
+    if (!s_ready) return -1;
+    return cw_read_mv_raw();
 }

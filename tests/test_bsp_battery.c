@@ -30,6 +30,10 @@ static void reset_device(bool matched, bool flag)
 {
     s_dev = NULL; // Simulate a fresh application boot, not a driver deinit API.
     s_ready = false;
+    s_init_ok = false;
+    s_rtc_magic = 0;
+    s_rtc_soc = -1;
+    cold_zero_polls = 0;
     memset(registers, 0, sizeof(registers));
     memset(config_writes, 0, sizeof(config_writes));
     memcpy(registers + CW_REG_PROFILE,
@@ -293,6 +297,35 @@ static void test_cold_start_guard(void)
     assert(bsp_battery_soc() == 62 && bsp_battery_mv() == 4000);
 }
 
+static void test_plausible_zero_and_rtc_cache(void)
+{
+    /* 电压可信的持续 0%：必须等满窗口才放行，耗尽后视为就绪而非超时；初次完成前门控关闭 */
+    reset_device(true, true);
+    registers[CW_REG_SOC_H] = 0;
+    assert(bsp_battery_cached_soc() == -1);
+    assert(bsp_battery_soc() == -1 && bsp_battery_mv() == -1);
+    assert(bsp_battery_init() == ESP_OK);
+    assert(soc_polls == 50 && delay_ms == 5000);
+    assert(bsp_battery_soc() == 0);
+
+    /* 完整成功后深睡：RTC 存当前 SOC，休眠成功后门控关闭 */
+    registers[CW_REG_SOC_H] = 62;
+    assert(bsp_battery_sleep() == ESP_OK);
+    assert(bsp_battery_cached_soc() == 62);
+    assert(bsp_battery_soc() == -1 && bsp_battery_mv() == -1);
+    assert(registers[CW_REG_CONFIG] == CW_CONFIG_SLEEP);
+
+    /* 软降级：句柄保留、运行期可读，但偏置值不写入 RTC 缓存 */
+    reset_device(true, true);
+    registers[CW_REG_SOC_H] = 101;
+    assert(bsp_battery_init() == ESP_ERR_TIMEOUT);
+    registers[CW_REG_SOC_H] = 62;
+    assert(bsp_battery_soc() == 62);
+    assert(bsp_battery_sleep() == ESP_OK);
+    assert(bsp_battery_cached_soc() == -1);
+    assert(bsp_battery_soc() == -1);
+}
+
 int main(void)
 {
     test_update_and_matching_profiles();
@@ -300,6 +333,7 @@ int main(void)
     test_missing_and_recovery();
     test_soc_and_voltage();
     test_cold_start_guard();
+    test_plausible_zero_and_rtc_cache();
     puts("CW2017 battery: profile migration/readback, match, faults, retry, SOC/voltage PASS");
     return 0;
 }
