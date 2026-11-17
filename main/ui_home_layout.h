@@ -33,8 +33,12 @@
 #define USAGE_BAR_X(pct) (CONTENT_X + (CONTENT_W * (pct)) / 100)
 // Overview title line: percent hugs the right edge; the compact reset
 // countdown is right-aligned just left of it. The reserve covers "100%"
-// at the 14 px font with a small gap.
-#define PCT_RESERVE_W 40
+// at the 20 px font (50.875 px of advance) plus a 5 px gap; the 14 px
+// row text keeps its baseline via PCT_LABEL_DY.
+#define PCT_RESERVE_W 56
+// 20 px percent label top offset: (22 - 4) - (16 - 3) = 5 px higher than
+// the 14 px title line, putting both baselines on the same y.
+#define PCT_LABEL_DY (-5)
 #define RESET_LABEL_W (CONTENT_W - PCT_RESERVE_W)
 // Overview rhythm: three rows from y=56 in 49px steps (bars end at 190,
 // page row at 192 stays clear).

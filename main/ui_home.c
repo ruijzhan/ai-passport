@@ -905,8 +905,11 @@ void ui_home_create(void)
                                 &lv_font_montserrat_14, PIP_MID);
         lv_obj_set_width(s_reset[i], RESET_LABEL_W);
         lv_obj_set_style_text_align(s_reset[i], LV_TEXT_ALIGN_RIGHT, 0);
-        s_pct[i] = make_label(s_scr, CONTENT_X, y,
-                              &lv_font_montserrat_14, PIP_GREEN);
+        // Percent is one type size larger than the row text and shifted up
+        // by the ascent difference so its digits share the title baseline
+        // instead of pushing into the bar below.
+        s_pct[i] = make_label(s_scr, CONTENT_X, y + PCT_LABEL_DY,
+                              &lv_font_montserrat_20, PIP_GREEN);
         lv_obj_set_width(s_pct[i], CONTENT_W);
         lv_obj_set_style_text_align(s_pct[i], LV_TEXT_ALIGN_RIGHT, 0);
 

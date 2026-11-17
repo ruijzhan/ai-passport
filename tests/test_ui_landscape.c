@@ -19,6 +19,9 @@ int main(void)
 
     // Rows: inside frame, bars clear the rule above and the page row below.
     assert(CONTENT_X + CONTENT_W <= ANIM_X - 6);
+    // The taller percent label is baseline-shifted up; its top still clears
+    // the green rule above the first row.
+    assert(OVERVIEW_Y0 + PCT_LABEL_DY >= RULE_Y + RULE_H);
     for (int i = 0; i < USAGE_WINDOW_COUNT; i++) {
         const int y = OVERVIEW_Y0 + i * OVERVIEW_DY;
         assert(y >= RULE_Y + RULE_H);
