@@ -37,6 +37,23 @@ int main(void)
     usage_format_countdown(5000, 4000, buf, sizeof(buf));
     assert(strcmp(buf, "00:00:00") == 0);
 
+    // Overview countdown: 5H shows hours/minutes; weekly and monthly show
+    // days/hours. Unknown reset and out-of-range windows degrade to "--".
+    usage_format_remaining(0, 1000, 1000 + 7266, buf, sizeof(buf));
+    assert(strcmp(buf, "2H 01M") == 0);
+    usage_format_remaining(1, 1000, 1000 + 90061, buf, sizeof(buf));
+    assert(strcmp(buf, "1D 01H") == 0);
+    usage_format_remaining(2, 1000, 1000 + 90061, buf, sizeof(buf));
+    assert(strcmp(buf, "1D 01H") == 0);
+    usage_format_remaining(0, 5000, -1, buf, sizeof(buf));
+    assert(strcmp(buf, "--") == 0);
+    usage_format_remaining(0, 5000, 4000, buf, sizeof(buf));
+    assert(strcmp(buf, "0H 00M") == 0);
+    usage_format_remaining(1, 5000, 4000, buf, sizeof(buf));
+    assert(strcmp(buf, "0D 00H") == 0);
+    usage_format_remaining(USAGE_WINDOW_COUNT, 1000, 2000, buf, sizeof(buf));
+    assert(strcmp(buf, "--") == 0);
+
     // Time parsing.
     assert(usage_parse_time("1970-01-01T00:00:00Z") == 0);
     assert(usage_parse_time("not-a-time") < 0);

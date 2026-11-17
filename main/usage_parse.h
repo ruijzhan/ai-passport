@@ -54,6 +54,12 @@ int64_t usage_parse_time(const char *iso8601);
 void usage_format_countdown(int64_t now_utc, int64_t reset_utc,
                             char *buf, size_t len);
 
+// Compact reset countdown for the overview rows, by window index:
+// rolling "4H 59M", weekly/monthly "6D 12H". reset_utc < 0 or a bad
+// index yields "--"; a passed reset yields "0H 00M" / "0D 00H".
+void usage_format_remaining(int window, int64_t now_utc, int64_t reset_utc,
+                            char *buf, size_t len);
+
 // Fixed cycle lengths, in seconds.
 #define USAGE_ROLLING_PERIOD_S (5 * 3600)
 #define USAGE_WEEKLY_PERIOD_S (7 * 86400)

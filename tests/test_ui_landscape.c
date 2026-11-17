@@ -66,6 +66,12 @@ int main(void)
         assert(USAGE_BAR_X(pct) <= CONTENT_X + CONTENT_W);
     }
 
+    // Overview title line: the countdown column ends before the reserved
+    // percent column, and both stay inside the content width.
+    assert(PCT_RESERVE_W > 0 && PCT_RESERVE_W < CONTENT_W);
+    assert(RESET_LABEL_W > 0);
+    assert(CONTENT_X + RESET_LABEL_W <= CONTENT_X + CONTENT_W - PCT_RESERVE_W);
+
     puts("UI landscape layout tests: PASS");
     return 0;
 }

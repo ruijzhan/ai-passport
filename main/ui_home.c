@@ -6,11 +6,11 @@
 //   14:22:05                        [bars] [icon] 87%
 //   2026-10-06 TUE
 //   --------------------------------  green rule
-//   5H ROLLING            4%  |+----+
+//   5H ROLLING          4H 59M   4%  |+----+
 //   [==== tall bar ====]      ||    |  75%
-//   WEEKLY                12% ||    |  mascot
+//   WEEKLY            6D 12H  12% ||    |  mascot
 //   [==== tall bar ====]      |+----+  8 frames
-//   MONTHLY               87%
+//   MONTHLY          29D 08H  87%
 //   [==== tall bar ====]
 //   1/3 > SYNC 12S AGO
 //   [ OK REFRESH   HOLD SLEEP ]       footer
@@ -37,11 +37,13 @@
 #include "wifi_signal.h"
 
 // Pip-Boy palette shared with the reference visual language: a near-black
-// tube, bright phosphor green, a dim green for secondary text, a very dark
-// green for tracks/inactive parts, and blue/amber for state accents.
+// tube, bright phosphor green, a dim green for secondary text, a mid green
+// for secondary values that must read above dim text, a very dark green for
+// tracks/inactive parts, and blue/amber for state accents.
 #define PIP_BG    0x000806
 #define PIP_GREEN 0x00E87B
 #define PIP_DIM   0x087A4B
+#define PIP_MID   0x03BC68
 #define PIP_DARK  0x063B28
 #define PIP_BLUE  0x35A7FF
 #define PIP_AMBER 0xFFB347
@@ -96,6 +98,7 @@ static lv_obj_t *s_batt_frame;
 static lv_obj_t *s_batt_fill;
 static lv_obj_t *s_batt_tip;
 static lv_obj_t *s_title[USAGE_WINDOW_COUNT];
+static lv_obj_t *s_reset[USAGE_WINDOW_COUNT];
 static lv_obj_t *s_pct[USAGE_WINDOW_COUNT];
 static lv_obj_t *s_bar[USAGE_WINDOW_COUNT];
 static lv_obj_t *s_overage[USAGE_WINDOW_COUNT];
@@ -265,8 +268,8 @@ static void marker_update(int i, const usage_window_t *w, int64_t now,
 }
 
 // Overview row, called only while the overview page is visible. Shows
-// title + percent + tall bar plus the pace marker; reset times live on
-// the DETAIL page, so there is no per-window countdown here.
+// title + compact reset countdown + percent + tall bar plus the pace
+// marker. The full reset timestamp lives on the DETAIL page.
 static void window_row(int i, const usage_window_t *w, int64_t now,
                        bool time_ok)
 {
@@ -280,6 +283,12 @@ static void window_row(int i, const usage_window_t *w, int64_t now,
         snprintf(buf, sizeof(buf), "--");
     }
     set_text(s_pct[i], buf);
+    if (w->valid && w->has_reset && time_ok) {
+        usage_format_remaining(i, now, w->resets_at_utc, buf, sizeof(buf));
+    } else {
+        snprintf(buf, sizeof(buf), "--");
+    }
+    set_text(s_reset[i], buf);
     // lv_bar_set_value() returns early when the value is unchanged.
     lv_bar_set_value(s_bar[i], w->valid ? w->percent : 0, LV_ANIM_OFF);
     // Ignored percent when invalid: bar_alert_color() reads only the flag.
@@ -433,6 +442,7 @@ static void apply_page_visibility(void)
     const bool detail = (s_page_idx == UI_PAGE_DETAIL);
     const bool sys = (s_page_idx == UI_PAGE_SYS);
     objs_set_hidden(s_title, USAGE_WINDOW_COUNT, !overview);
+    objs_set_hidden(s_reset, USAGE_WINDOW_COUNT, !overview);
     objs_set_hidden(s_pct, USAGE_WINDOW_COUNT, !overview);
     objs_set_hidden(s_bar, USAGE_WINDOW_COUNT, !overview);
     objs_set_hidden(s_detail_title, USAGE_WINDOW_COUNT, !detail);
@@ -891,6 +901,10 @@ void ui_home_create(void)
         s_title[i] = make_label(s_scr, CONTENT_X, y,
                                 &lv_font_montserrat_14, PIP_DIM);
         lv_label_set_text(s_title[i], USAGE_WINDOWS[i].title);
+        s_reset[i] = make_label(s_scr, CONTENT_X, y,
+                                &lv_font_montserrat_14, PIP_MID);
+        lv_obj_set_width(s_reset[i], RESET_LABEL_W);
+        lv_obj_set_style_text_align(s_reset[i], LV_TEXT_ALIGN_RIGHT, 0);
         s_pct[i] = make_label(s_scr, CONTENT_X, y,
                               &lv_font_montserrat_14, PIP_GREEN);
         lv_obj_set_width(s_pct[i], CONTENT_W);
@@ -1008,6 +1022,7 @@ void ui_home_destroy(void)
         s_sprite = NULL;
         for (int i = 0; i < USAGE_WINDOW_COUNT; i++) {
             s_title[i] = NULL;
+            s_reset[i] = NULL;
             s_pct[i] = s_bar[i] = s_overage[i] = s_marker[i] = NULL;
             s_detail_title[i] = s_detail_sub[i] = NULL;
         }

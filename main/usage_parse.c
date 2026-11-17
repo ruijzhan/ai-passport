@@ -200,6 +200,27 @@ void usage_format_countdown(int64_t now_utc, int64_t reset_utc,
     }
 }
 
+void usage_format_remaining(int window, int64_t now_utc, int64_t reset_utc,
+                            char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    if (reset_utc < 0 || window < 0 || window >= USAGE_WINDOW_COUNT) {
+        snprintf(buf, len, "--");
+        return;
+    }
+    int64_t diff = reset_utc - now_utc;
+    if (diff < 0) diff = 0;
+    if (window == 0) {
+        const long hh = (long)(diff / 3600);
+        const long mm = (long)((diff % 3600) / 60);
+        snprintf(buf, len, "%ldH %02ldM", hh, mm);
+    } else {
+        const long days = (long)(diff / 86400);
+        const long hh = (long)((diff % 86400) / 3600);
+        snprintf(buf, len, "%ldD %02ldH", days, hh);
+    }
+}
+
 int64_t usage_month_period_to_reset(int64_t reset_utc)
 {
     if (reset_utc < 0) return -1;

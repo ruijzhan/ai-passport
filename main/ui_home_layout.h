@@ -19,9 +19,10 @@
 // (6px left margin/gap budget); the 2px pace marker stays inside.
 #define CONTENT_X 8
 #define CONTENT_W 246
-// Tall bars fill the space left by removing the per-window RESET lines
-// (reset times live on the DETAIL page): last bar bottom (174+16=190)
-// clears the page/status row (y=192) by 2px.
+// Tall bars fill the space left by moving full reset timestamps to the
+// DETAIL page (the overview keeps a compact countdown on the title
+// line): last bar bottom (174+16=190) clears the page/status row (y=192)
+// by 2px.
 #define BAR_H 16
 // Bar top offset inside its 49px row (title line above).
 #define BAR_TOP_DY 20
@@ -30,6 +31,11 @@
 // exclusive right edge of that fraction. The pace marker is centered on
 // it and the overage slice starts there.
 #define USAGE_BAR_X(pct) (CONTENT_X + (CONTENT_W * (pct)) / 100)
+// Overview title line: percent hugs the right edge; the compact reset
+// countdown is right-aligned just left of it. The reserve covers "100%"
+// at the 14 px font with a small gap.
+#define PCT_RESERVE_W 40
+#define RESET_LABEL_W (CONTENT_W - PCT_RESERVE_W)
 // Overview rhythm: three rows from y=56 in 49px steps (bars end at 190,
 // page row at 192 stays clear).
 #define OVERVIEW_Y0 56
