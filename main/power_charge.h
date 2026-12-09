@@ -1,22 +1,23 @@
-// main/power_charge.h — host-testable charge-inhibit policy for idle sleep.
+// main/power_charge.h — host-testable power-state policy for idle sleep and
+// the panel backlight.
 //
 // The board has no charger-status pin and the CW2017 exposes no charging
-// bit, so "charging" is inferred from three weak signals; any one of them
-// inhibits automatic idle deep sleep (a manual OK long-press still sleeps):
+// bit, so "charging" is inferred from two weak signals:
 //   - USB Serial/JTAG sees SOF packets from a host PC. Wall chargers and
 //     power banks send no SOF, so they are NOT covered by this signal.
-//   - Fuel-gauge SOC at or above 95% (near-full cell).
 //   - Battery voltage trending up over a minutes-scale window (CC charge).
-// Note the requested semantic: a full battery left unplugged stays awake
-// until SOC drops below the threshold. That costs power; it is the chosen
-// tradeoff, not a defect to "fix" silently.
+// Automatic idle deep sleep is inhibited while charging and while an
+// unplugged pack still reports at least POWER_CHARGE_SOC_KEEP_AWAKE_PCT:
+// the device is a desk monitor and stays on until the battery is nearly
+// empty. Only an unplugged pack below that SOC (or an unreadable gauge)
+// reaches the idle deadline. A manual OK long-press still sleeps.
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
 
-// SOC at or above this inhibits idle sleep (near-full cell).
-#define POWER_CHARGE_SOC_INHIBIT_PCT 95
+// An unplugged pack at or above this SOC keeps the device awake.
+#define POWER_CHARGE_SOC_KEEP_AWAKE_PCT 10
 // Newest-vs-oldest voltage delta that counts as "rising" (mV).
 #define POWER_CHARGE_RISE_MIN_MV 8
 // Samples older than this relative to the newest push fall off (s). The
@@ -46,6 +47,11 @@ void power_charge_push(power_charge_t *c, int64_t now_s, int mv);
 // POWER_CHARGE_RISE_MIN_MV. A single noisy read can only hold sleep off
 // briefly; the next samples correct it.
 bool power_charge_rising(const power_charge_t *c);
-// Inhibit automatic idle sleep: USB host connected, SOC near full, or
-// voltage rising. soc_pct < 0 (gauge not ready) disables the SOC signal.
+// True when a charge source is inferred (USB host or rising voltage). This
+// selects the bright backlight level; it deliberately ignores SOC, which
+// says nothing about whether the pack is charging.
+bool power_charge_charging(bool usb_connected, const power_charge_t *c);
+// Inhibit automatic idle sleep: charging, or an unplugged pack still at or
+// above POWER_CHARGE_SOC_KEEP_AWAKE_PCT. soc_pct < 0 (gauge not ready)
+// fails the SOC comparison, leaving the idle deadline armed.
 bool power_charge_inhibit(bool usb_connected, int soc_pct, const power_charge_t *c);

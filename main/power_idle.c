@@ -52,28 +52,32 @@ bool power_idle_expired(void)
     return power_idle_idle_s() >= CONFIG_APP_IDLE_SLEEP_S;
 }
 
-// Charge-inhibit sampling. Called from the worker task (the same task that
-// gates idle sleep), so s_charge needs no lock. Each call costs two short
+// Charge/power sampling. Called from the worker task (the same task that
+// gates idle sleep), so s_charge needs no lock. Each call costs a few short
 // I2C reads and runs at most once per worker-loop wake (minutes scale),
 // plus one register read for the USB SOF status.
 static power_charge_t s_charge;  // zero-initialized: count == 0 is the empty state
-static bool s_charge_logged;     // edge-triggered log: spam-free steady state
+static bool s_inhibit_logged;    // edge-triggered log: spam-free steady state
 
-bool power_idle_charge_inhibited(void)
+power_idle_power_t power_idle_sample_power(void)
 {
     bool usb = usb_serial_jtag_is_connected();
     int soc = bsp_battery_soc();
     int mv = bsp_battery_mv();
     power_charge_push(&s_charge, esp_timer_get_time() / 1000000, mv);
-    bool inhibit = power_charge_inhibit(usb, soc, &s_charge);
+    power_idle_power_t power = {
+        .charging = power_charge_charging(usb, &s_charge),
+        .inhibit_sleep = power_charge_inhibit(usb, soc, &s_charge),
+    };
     // Log once per inhibit episode; the next worker wake re-evaluates from
     // fresh data, so a single noisy read only delays sleep by one wake.
-    if (inhibit && !s_charge_logged) {
-        ESP_LOGI(TAG, "idle sleep inhibited: usb=%d soc=%d rising=%d",
-                 usb, soc, (int)power_charge_rising(&s_charge));
+    if (power.inhibit_sleep && !s_inhibit_logged) {
+        ESP_LOGI(TAG, "idle sleep inhibited: usb=%d soc=%d charging=%d rising=%d",
+                 usb, soc, (int)power.charging,
+                 (int)power_charge_rising(&s_charge));
     }
-    s_charge_logged = inhibit;
-    return inhibit;
+    s_inhibit_logged = power.inhibit_sleep;
+    return power;
 }
 
 static void warn(const char *step, esp_err_t err)

@@ -1,9 +1,9 @@
 // main/main.c — OpenCode Go usage monitor: quota dashboard with Wi-Fi,
 // NTP clock, 3-minute auto refresh (OK = manual refresh), UP/DOWN page
-// switch, threshold beeps, and deep sleep after 5 idle minutes (full
-// backlight while a charge signal keeps the device awake). Fresh
-// screens; the baseline demo now lives in examples/baseline-demo/ and is
-// not part of this build.
+// switch, threshold beeps, and deep sleep after 5 idle minutes only when
+// unplugged and below 10% battery (full backlight while charging, medium
+// on battery). Fresh screens; the baseline demo now lives in
+// examples/baseline-demo/ and is not part of this build.
 #include <string.h>
 #include <time.h>
 
@@ -41,10 +41,11 @@ static const char *TAG = "opencode_go";
 // CONFIG_APP_USAGE_REFRESH_S.
 #define REFRESH_FAST_RETRY_S 5
 #define REFRESH_SLOW_RETRY_S 60
-// Backlight levels (%): dim normally; full while a charge signal inhibits
-// automatic sleep, so the state keeping the device awake is visible.
-#define BACKLIGHT_IDLE_PCT 10
-#define BACKLIGHT_FULL_PCT 100
+// Backlight levels (%): full while charging; a readable medium level on
+// battery (brighter than the old dim idle level, but not maximum, to save
+// power). Boot uses the battery level until the first power sample.
+#define BACKLIGHT_BATTERY_PCT 40
+#define BACKLIGHT_CHARGING_PCT 100
 
 typedef enum {
     REFRESH_OK,     // new snapshot stored
@@ -60,7 +61,7 @@ typedef struct {
 static QueueHandle_t s_input_queue;
 static TaskHandle_t s_worker_task;
 static volatile bool s_input_ready;
-static bool s_backlight_full;  // worker's last applied backlight state
+static bool s_backlight_charging;  // worker's last applied backlight state
 
 // Waking from deep sleep by key reboots the chip while that key is still
 // held: the button component starts a few hundred milliseconds later,
@@ -127,21 +128,21 @@ static void worker_task(void *arg)
     // NORMAL so a reboot into an already-high quota still warns once.
     alert_level_t last_beep_level = ALERT_NORMAL;
     for (;;) {
-        // Sample charge state once per wake (minutes scale, so the
+        // Sample the power state once per wake (minutes scale, so the
         // voltage-slope history is warm by the time the idle deadline
         // expires). Only the idle path is gated; OK long-press in
         // input_task still sleeps unconditionally.
-        bool charge_inhibited = power_idle_charge_inhibited();
-        // Mirror the charge-inhibit state on the panel: full brightness
-        // while a charge signal keeps the device awake, dim otherwise.
-        // Edge-triggered; worker wakes are minutes apart.
-        if (charge_inhibited != s_backlight_full) {
-            bsp_display_backlight(charge_inhibited ? BACKLIGHT_FULL_PCT
-                                                   : BACKLIGHT_IDLE_PCT);
-            s_backlight_full = charge_inhibited;
+        power_idle_power_t power = power_idle_sample_power();
+        // Mirror the inferred charge state on the panel: full brightness
+        // while charging, a medium level on battery. Edge-triggered; worker
+        // wakes are minutes apart.
+        if (power.charging != s_backlight_charging) {
+            bsp_display_backlight(power.charging ? BACKLIGHT_CHARGING_PCT
+                                                 : BACKLIGHT_BATTERY_PCT);
+            s_backlight_charging = power.charging;
         }
         // Block until the nearer of the next refresh and the idle
-        // deadline. While a charge signal inhibits sleep the idle deadline
+        // deadline. While the power state inhibits sleep the idle deadline
         // cannot end the wait — clamping to it would collapse the wait to
         // 0 and spin this task (and its two gauge reads) at full speed — so
         // the refresh deadline paces the re-check instead. A button push
@@ -150,7 +151,7 @@ static void worker_task(void *arg)
         // within a tick of expiry whenever nothing inhibits it.
         int64_t now = esp_timer_get_time();
         int64_t wait_us = next_refresh - now;
-        if (!charge_inhibited) {
+        if (!power.inhibit_sleep) {
             const int64_t idle_left_us =
                 ((int64_t)CONFIG_APP_IDLE_SLEEP_S - power_idle_idle_s()) * 1000000;
             if (idle_left_us < wait_us) wait_us = idle_left_us;
@@ -160,7 +161,7 @@ static void worker_task(void *arg)
         uint32_t cmd = 0;
         BaseType_t got = xTaskNotifyWait(0, UINT32_MAX, &cmd,
                                          pdMS_TO_TICKS((uint32_t)(wait_us / 1000)));
-        if (power_idle_expired() && !charge_inhibited) {
+        if (power_idle_expired() && !power.inhibit_sleep) {
             power_idle_enter_deep_sleep();
         }
         // Refresh on OK request or when the periodic deadline passed.
@@ -248,7 +249,7 @@ void app_main(void)
                  BSP_LCD_MOSI, BSP_LCD_SCLK, BSP_LCD_CS, BSP_LCD_DC, BSP_LCD_BL);
         return;
     }
-    bsp_display_backlight(BACKLIGHT_IDLE_PCT);
+    bsp_display_backlight(BACKLIGHT_BATTERY_PCT);
 
     usage_store_init();
     power_idle_init();

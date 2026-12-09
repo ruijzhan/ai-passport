@@ -43,10 +43,17 @@ bool power_charge_rising(const power_charge_t *c)
     return c->buf[c->count - 1].mv - c->buf[0].mv >= POWER_CHARGE_RISE_MIN_MV;
 }
 
+bool power_charge_charging(bool usb_connected, const power_charge_t *c)
+{
+    return usb_connected || power_charge_rising(c);
+}
+
 bool power_charge_inhibit(bool usb_connected, int soc_pct, const power_charge_t *c)
 {
+    if (power_charge_charging(usb_connected, c)) {
+        return true;
+    }
     // soc_pct < 0 (gauge not ready, read failure) fails the comparison and
-    // so leaves the SOC signal disabled, as the header documents.
-    return usb_connected || soc_pct >= POWER_CHARGE_SOC_INHIBIT_PCT ||
-        power_charge_rising(c);
+    // so leaves the idle deadline armed, as the header documents.
+    return soc_pct >= POWER_CHARGE_SOC_KEEP_AWAKE_PCT;
 }
